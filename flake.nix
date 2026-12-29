@@ -107,6 +107,16 @@
             };
           };
 
+          # nixpkgs compiles at-spi-bus-launcher to spawn
+          # /run/current-system/sw/bin/dbus-daemon, which only exists on
+          # NixOS. Point it at the store's dbus-daemon so the `mcp` wrapper's
+          # accessibility bus also starts on other distros.
+          atSpi2Core = pkgs.at-spi2-core.overrideAttrs (old: {
+            mesonFlags =
+              builtins.filter (f: !pkgs.lib.hasPrefix "-Ddbus_daemon=" f) old.mesonFlags
+              ++ [ "-Ddbus_daemon=${pkgs.dbus}/bin/dbus-daemon" ];
+          });
+
           # The private session bus the `mcp` wrapper runs the server on. Its
           # only activatable services are at-spi2-core's. With the system's
           # session.conf instead, the bus also activates the host's
@@ -122,7 +132,7 @@
               <keep_umask/>
               <listen>unix:tmpdir=/tmp</listen>
               <auth>EXTERNAL</auth>
-              <servicedir>${pkgs.at-spi2-core}/share/dbus-1/services</servicedir>
+              <servicedir>${atSpi2Core}/share/dbus-1/services</servicedir>
               <policy context="default">
                 <allow send_destination="*" eavesdrop="true"/>
                 <allow eavesdrop="true"/>
@@ -154,7 +164,7 @@
             export PATH="${
               pkgs.lib.makeBinPath [
                 pkgs.dbus
-                pkgs.at-spi2-core
+                atSpi2Core
                 pkgs.mutter
                 pkgs.pipewire
                 pkgs.wireplumber
@@ -164,8 +174,8 @@
               ]
             }:$PATH"
             # at-spi-bus-launcher lives in libexec
-            export PATH="${pkgs.at-spi2-core}/libexec:$PATH"
-            export XDG_DATA_DIRS="${pkgs.at-spi2-core}/share:${pkgs.gsettings-desktop-schemas}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+            export PATH="${atSpi2Core}/libexec:$PATH"
+            export XDG_DATA_DIRS="${atSpi2Core}/share:${pkgs.gsettings-desktop-schemas}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
             # GStreamer plugin paths (core, base, good, pipewire)
             export GST_PLUGIN_PATH="${gstPluginPath}"
             export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon
