@@ -21,7 +21,7 @@
 //!   ready. If it isn't, the call awaits the prewarm — never duplicates
 //!   the load work.
 //! - First-ever call on a machine with no XDG cache: an additional
-//!   ~5–20 s for the one-time ocrs model download (~50 MB).
+//!   ~5–20 s for the one-time ocrs model download (~12 MB).
 //! - Each subsequent call: ~200–500 ms (screenshot + inference).
 //!
 //! **Build profile matters enormously.** The figures above assume an

@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 /// stringified anyway.
 pub(crate) type EngineResult = std::result::Result<Arc<OcrEngine>, String>;
 
-/// Build an `OcrEngine` from the two `.rten` files at the given paths.
+/// Build an `OcrEngine` from the two `.onnx` files at the given paths.
 /// CPU-bound (model parsing); call from `spawn_blocking`.
 pub(super) fn load_engine_blocking(
     detection_path: std::path::PathBuf,
