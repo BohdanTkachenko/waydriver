@@ -1,4 +1,4 @@
-//! Resolution of the two `.rten` files ocrs needs to run: detection (which
+//! Resolution of the two `.onnx` files ocrs needs to run: detection (which
 //! parts of the image are text) and recognition (what those words say).
 //!
 //! Lookup order:
@@ -9,7 +9,7 @@
 //!    overrides** — the user has explicitly pointed us at a file they
 //!    control.
 //! 2. **XDG cache hit** — both files already present at
-//!    `$XDG_CACHE_HOME/waydriver/ocrs-models/{text-detection,text-recognition}.rten`
+//!    `$XDG_CACHE_HOME/waydriver/ocrs-models/{text-detection,text-recognition}.onnx`
 //!    (falls back to `$HOME/.cache/...` if `XDG_CACHE_HOME` is unset).
 //!    The cached file's SHA-256 is verified against the constants
 //!    below; on mismatch the file is treated as corrupted and
@@ -18,7 +18,7 @@
 //!    the XDG cache directory. The download URL matches what ocrs-cli
 //!    uses by default, so the binary content is identical to what an
 //!    out-of-band `ocrs` install would have downloaded. The downloaded
-//!    bytes are hashed before the `.partial → .rten` rename so a
+//!    bytes are hashed before the `.partial → .onnx` rename so a
 //!    corrupted download never becomes a cache hit.
 //!
 //! ## Bumping the hashes
@@ -27,8 +27,8 @@
 //! to load the cached files), capture new hashes by:
 //!
 //! ```sh
-//! curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten | sha256sum
-//! curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten | sha256sum
+//! curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx | sha256sum
+//! curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx | sha256sum
 //! ```
 //!
 //! and update `DETECTION_SHA256` / `RECOGNITION_SHA256` accordingly.
@@ -41,25 +41,25 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 
-const DETECTION_URL: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten";
+const DETECTION_URL: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx";
 const RECOGNITION_URL: &str =
-    "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten";
+    "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx";
 
-const DETECTION_FILENAME: &str = "text-detection.rten";
-const RECOGNITION_FILENAME: &str = "text-recognition.rten";
+const DETECTION_FILENAME: &str = "text-detection.onnx";
+const RECOGNITION_FILENAME: &str = "text-recognition.onnx";
 
 const DETECTION_ENV: &str = "WAYDRIVER_OCRS_DETECTION_MODEL";
 const RECOGNITION_ENV: &str = "WAYDRIVER_OCRS_RECOGNITION_MODEL";
 
-/// Expected SHA-256 of the `text-detection.rten` file as published on
-/// ocrs's S3 bucket. Captured 2026-05-16. Bump when upstream rebuilds
+/// Expected SHA-256 of the `text-detection.onnx` file as published on
+/// ocrs's S3 bucket. Captured 2026-12-29. Bump when upstream rebuilds
 /// the model (see module docs).
-const DETECTION_SHA256: &str = "f15cfb56bd02c4bf478a20343986504a1f01e1665c2b3a0ad66340f054b1b5ca";
-/// Expected SHA-256 of the `text-recognition.rten` file. Captured
-/// 2026-05-16. Bump when upstream rebuilds.
-const RECOGNITION_SHA256: &str = "e484866d4cce403175bd8d00b128feb08ab42e208de30e42cd9889d8f1735a6e";
+const DETECTION_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
+/// Expected SHA-256 of the `text-recognition.onnx` file. Captured
+/// 2026-12-29. Bump when upstream rebuilds.
+const RECOGNITION_SHA256: &str = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5";
 
-/// Resolve both `.rten` paths, downloading them if needed. Blocking I/O —
+/// Resolve both `.onnx` paths, downloading them if needed. Blocking I/O —
 /// call from `spawn_blocking` rather than directly on the runtime.
 ///
 /// Returns `(detection_path, recognition_path)`.
@@ -178,14 +178,14 @@ fn waydriver_cache_dir() -> Result<PathBuf> {
 }
 
 /// Stream `url` to `dest_path` via ureq, hash on the fly, and refuse
-/// to rename `*.partial → *.rten` if the SHA-256 doesn't match
+/// to rename `*.partial → *.onnx` if the SHA-256 doesn't match
 /// `expected_hex`. A corrupted download therefore never becomes a
 /// cache hit.
 ///
 /// Writes to a `*.partial` sibling first so a canceled or crashed
 /// download doesn't leave a half-written file at `dest_path`.
 fn download_to(url: &str, dest_path: &std::path::Path, expected_hex: &str) -> Result<()> {
-    let partial = dest_path.with_extension("rten.partial");
+    let partial = dest_path.with_extension("onnx.partial");
 
     tracing::info!(%url, dest = %dest_path.display(), "visual: downloading ocrs model");
     let started = std::time::Instant::now();

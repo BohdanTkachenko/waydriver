@@ -16,7 +16,7 @@ categories = ["development-tools::testing", "gui"]
 default = []
 test-support = []
 # Optional OCR-backed visual locator (`Session::find_by_text`). Adds the
-# pure-Rust ocrs stack (~tens of MB of compile time, ~50MB of ONNX model
+# pure-Rust ocrs stack (~tens of MB of compile time, ~12MB of ONNX model
 # files downloaded to `$XDG_CACHE_HOME/waydriver/ocrs-models/` on first
 # use). Off by default; consumers opt in for tests that need to drive
 # widgets missing from the AT-SPI tree.

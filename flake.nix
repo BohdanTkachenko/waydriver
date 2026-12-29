@@ -98,12 +98,12 @@
           # against; bump both together.
           ocrsModels = {
             detection = pkgs.fetchurl {
-              url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten";
-              sha256 = "f15cfb56bd02c4bf478a20343986504a1f01e1665c2b3a0ad66340f054b1b5ca";
+              url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx";
+              sha256 = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
             };
             recognition = pkgs.fetchurl {
-              url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten";
-              sha256 = "e484866d4cce403175bd8d00b128feb08ab42e208de30e42cd9889d8f1735a6e";
+              url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx";
+              sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5";
             };
           };
 

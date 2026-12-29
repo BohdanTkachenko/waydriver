@@ -44,9 +44,9 @@ fn load_font() -> FontVec {
 
 fn build_engine() -> OcrEngine {
     let dir = model_dir();
-    let det = Model::load_file(dir.join("text-detection.rten"))
+    let det = Model::load_file(dir.join("text-detection.onnx"))
         .unwrap_or_else(|e| panic!("load detection model from {}: {e}", dir.display()));
-    let rec = Model::load_file(dir.join("text-recognition.rten"))
+    let rec = Model::load_file(dir.join("text-recognition.onnx"))
         .unwrap_or_else(|e| panic!("load recognition model from {}: {e}", dir.display()));
     OcrEngine::new(OcrEngineParams {
         detection_model: Some(det),
