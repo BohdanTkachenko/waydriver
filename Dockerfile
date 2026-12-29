@@ -2,8 +2,8 @@
 FROM fedora:42 AS model-downloader
 RUN dnf install -y curl && dnf clean all
 RUN mkdir -p /models \
-    && curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten -o /models/text-detection.rten \
-    && curl -sL https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten -o /models/text-recognition.rten
+    && curl -fsSL https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx -o /models/text-detection.onnx \
+    && curl -fsSL https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx -o /models/text-recognition.onnx
 
 # Stage 1: Publishable builder base image
 # Fedora 42 matches the runtime image, so binaries built here are ABI-compatible
@@ -48,8 +48,8 @@ RUN dnf install -y \
     && dnf clean all
 
 COPY --from=model-downloader /models /usr/share/waydriver/ocrs-models
-ENV WAYDRIVER_OCRS_DETECTION_MODEL=/usr/share/waydriver/ocrs-models/text-detection.rten
-ENV WAYDRIVER_OCRS_RECOGNITION_MODEL=/usr/share/waydriver/ocrs-models/text-recognition.rten
+ENV WAYDRIVER_OCRS_DETECTION_MODEL=/usr/share/waydriver/ocrs-models/text-detection.onnx
+ENV WAYDRIVER_OCRS_RECOGNITION_MODEL=/usr/share/waydriver/ocrs-models/text-recognition.onnx
 
 COPY --from=builder /src/target/release/waydriver-mcp /usr/local/bin/
 COPY docker-entrypoint.sh /usr/local/bin/

@@ -94,7 +94,7 @@ AT-SPI doesn't see the widget.
 ### Engine lifecycle
 
 The `OcrEngine` is loaded **once per session** into a shared
-`tokio::sync::OnceCell`. The two `.rten` model files (text-detection
+`tokio::sync::OnceCell`. The two `.onnx` model files (text-detection
 ~2.5 MB, text-recognition ~10 MB) are looked up in this order:
 
 1. **Env-var override** — `WAYDRIVER_OCRS_DETECTION_MODEL` and
@@ -590,12 +590,12 @@ by `VisualLocator::click` and `RegionLocator::click`:
 
 ### Model file verification
 
-The auto-downloaded ocrs `.rten` model files are checksummed
+The auto-downloaded ocrs `.onnx` model files are checksummed
 against constants embedded in `crates/waydriver/src/visual/models.rs`:
 
 - Cached file at session start: hashed, refused on mismatch
   (deleted + re-downloaded).
-- Fresh download: hashed before the `*.partial → *.rten` rename;
+- Fresh download: hashed before the `*.partial → *.onnx` rename;
   a corrupted download never becomes a cache hit.
 - Env-var overrides (`WAYDRIVER_OCRS_DETECTION_MODEL`,
   `WAYDRIVER_OCRS_RECOGNITION_MODEL`) **bypass** verification — the
