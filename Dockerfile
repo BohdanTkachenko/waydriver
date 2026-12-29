@@ -41,7 +41,7 @@ RUN cargo build --release -p waydriver-mcp -p waydriver-fixture-gtk \
 FROM builder AS cli-e2e-builder
 
 RUN cargo test --release -p waydriver-cli --test e2e --no-run \
-    && cp "$(find target/release/deps -name 'e2e-*' -type f -executable)" /waydriver-cli-e2e
+    && cp "$(find target/release -name 'e2e-*' -type f -executable -print -quit)" /waydriver-cli-e2e
 
 # Stage 3: Base runtime image — shared pieces for both production and e2e.
 FROM fedora:42 AS runtime-base
