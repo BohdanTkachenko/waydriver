@@ -8,10 +8,11 @@
 
 **Headless GUI application testing on Wayland.** WayDriver launches GTK apps in isolated, headless compositor sessions, drives them through the AT-SPI accessibility tree, and captures screenshots and WebM video via PipeWire — no physical display required.
 
-It comes in two forms:
+It comes in three forms:
 
 - **[`waydriver`](https://crates.io/crates/waydriver)** — a Rust library for writing headless GUI tests.
 - **`waydriver-mcp`** — a standalone [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI assistants (Claude Code, Claude Desktop, …) drive GTK4 apps directly.
+- **`waydriver`** — a command line for shell scripts, and for agents that prefer a shell.
 
 > 📖 **Full documentation — guides, API reference, and architecture notes — lives at [waydriver.io](https://waydriver.io).**
 
@@ -49,6 +50,17 @@ let png = session.take_screenshot().await?;
 ```
 
 → [Getting Started](https://waydriver.io/getting-started.html) walks through system requirements and a complete, runnable example. The full action surface is in the [Locator API](https://waydriver.io/guide/locators.html) reference.
+
+### Drive an app from a shell
+
+```sh
+export WAYDRIVER_SESSION=$(waydriver session start gnome-calculator)
+waydriver click "//Button[@name='5']"
+waydriver screenshot -o five.png
+waydriver session close
+```
+
+→ The [Command Line guide](https://waydriver.io/guide/cli.html) covers installation, sessions and their files.
 
 ### Drive an app from an AI assistant (MCP)
 

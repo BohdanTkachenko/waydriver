@@ -2,7 +2,7 @@
 
 **WayDriver** is a Rust library for headless GUI application testing on Wayland. It launches apps in isolated compositor sessions, interacts with them via AT-SPI accessibility APIs, and captures screenshots and WebM video via PipeWire.
 
-The repo also contains `waydriver-mcp`, a standalone [Model Context Protocol](https://modelcontextprotocol.io) server binary built on top of the library that lets AI assistants drive GTK4 apps directly — see [MCP Server](./guide/mcp-server.md).
+The repo also contains `waydriver-mcp`, a standalone [Model Context Protocol](https://modelcontextprotocol.io) server binary built on top of the library that lets AI assistants drive GTK4 apps directly — see [MCP Server](./guide/mcp-server.md) — and `waydriver`, a command line that does the same from shell scripts — see [Command Line](./guide/cli.md).
 
 [Crates.io](https://crates.io/crates/waydriver)
 · [API docs (docs.rs)](https://docs.rs/waydriver)
@@ -64,3 +64,4 @@ Currently only Mutter is implemented (`waydriver-compositor-mutter`, `waydriver-
 | `waydriver-input-mutter`      | `InputBackend` impl — keyboard/pointer via Mutter RemoteDesktop                              |
 | `waydriver-capture-mutter`    | `CaptureBackend` impl — screenshots via Mutter ScreenCast + PipeWire                         |
 | `waydriver-mcp`               | Binary — MCP JSON-RPC server over stdio that exposes the library to AI assistants            |
+| `waydriver-cli`               | Binary — the `waydriver` command, for shell scripts and agents that use a shell              |

@@ -6,6 +6,7 @@
 
 - [Getting Started](./getting-started.md)
 - [Locator API](./guide/locators.md)
+- [Command Line](./guide/cli.md)
 - [MCP Server](./guide/mcp-server.md)
 - [Visual Locator](./guide/visual-locator.md)
 
