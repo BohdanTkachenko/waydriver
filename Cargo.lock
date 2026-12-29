@@ -3234,6 +3234,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -3638,6 +3639,27 @@ dependencies = [
  "waydriver",
  "waydriver-compositor-mutter",
  "zbus",
+]
+
+[[package]]
+name = "waydriver-cli"
+version = "0.3.10"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "waydriver",
+ "waydriver-capture-mutter",
+ "waydriver-compositor-mutter",
+ "waydriver-input-mutter",
 ]
 
 [[package]]

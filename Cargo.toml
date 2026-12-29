@@ -6,6 +6,7 @@ members = [
     "crates/waydriver-input-mutter",
     "crates/waydriver-capture-mutter",
     "crates/waydriver-mcp",
+    "crates/waydriver-cli",
     "crates/waydriver-fixture-gtk",
     "crates/waydriver-e2e",
     "crates/waydriver-examples",
