@@ -148,7 +148,7 @@
           # It runs on a fresh session bus, as the Docker entrypoint and
           # `e2e-tests` do, since the host login bus can't activate the
           # nix-store `org.a11y.Bus.service` (and a container may have no
-          # session bus at all). Three things make that work:
+          # session bus at all). Four things make that work:
           #
           # - ATSPI_DBUS_IMPLEMENTATION=dbus-daemon: nixpkgs builds
           #   at-spi-bus-launcher to try dbus-broker first, and
@@ -160,6 +160,11 @@
           #   at-spi2-registryd prints a banner there in the middle of the
           #   JSON-RPC stream. The bus gets stderr; only the server gets the
           #   real stdout back.
+          # - a runtime dir of the bus's own, and no DISPLAY:
+          #   at-spi-bus-launcher listens on $XDG_RUNTIME_DIR/at-spi/bus and,
+          #   on X11, publishes its address on the root window. With the
+          #   desktop's values it would replace the desktop's accessibility
+          #   bus, then remove it on exit.
           mcp = pkgs.writeShellScriptBin "waydriver-mcp" ''
             export PATH="${
               pkgs.lib.makeBinPath [
@@ -182,9 +187,33 @@
             export WAYDRIVER_OCRS_DETECTION_MODEL="''${WAYDRIVER_OCRS_DETECTION_MODEL:-${ocrsModels.detection}}"
             export WAYDRIVER_OCRS_RECOGNITION_MODEL="''${WAYDRIVER_OCRS_RECOGNITION_MODEL:-${ocrsModels.recognition}}"
             exec 3>&1 1>&2
-            exec ${pkgs.dbus}/bin/dbus-run-session --config-file=${sessionBusConfig} -- \
-              ${pkgs.bash}/bin/bash -c 'exec "$0" "$@" 1>&3 3>&-' \
-              ${self.packages.${system}.default}/bin/waydriver-mcp "$@"
+            unset DISPLAY
+            WAYDRIVER_BUS_DIR="$(${pkgs.coreutils}/bin/mktemp -d "''${XDG_RUNTIME_DIR:-/tmp}/wd-bus-XXXXXX")" || exit 1
+            export WAYDRIVER_BUS_DIR
+            trap '${pkgs.coreutils}/bin/rm -rf "$WAYDRIVER_BUS_DIR"' EXIT
+            # Forward to the server; dbus-run-session stops the bus once the
+            # server is gone.
+            trap 'kill "$(<"$WAYDRIVER_BUS_DIR/pid")"' TERM INT HUP
+            # The bus gets the private runtime dir, the server the original.
+            HOST_RUNTIME_DIR="''${XDG_RUNTIME_DIR-}" XDG_RUNTIME_DIR="$WAYDRIVER_BUS_DIR" \
+              ${pkgs.dbus}/bin/dbus-run-session --config-file=${sessionBusConfig} -- \
+              ${pkgs.bash}/bin/bash -c '
+                echo $$ > "$WAYDRIVER_BUS_DIR/pid"
+                if [ -n "$HOST_RUNTIME_DIR" ]; then
+                  export XDG_RUNTIME_DIR="$HOST_RUNTIME_DIR"
+                else
+                  unset XDG_RUNTIME_DIR
+                fi
+                unset HOST_RUNTIME_DIR WAYDRIVER_BUS_DIR
+                exec "$0" "$@" 1>&3 3>&-
+              ' ${self.packages.${system}.default}/bin/waydriver-mcp "$@" <&0 &
+            session=$!
+            # A trapped signal interrupts `wait`, so wait until it has exited.
+            while kill -0 "$session" 2>/dev/null; do
+              wait "$session"
+              status=$?
+            done
+            exit "''${status:-1}"
           '';
         in
         {
