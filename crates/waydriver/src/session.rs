@@ -3110,7 +3110,7 @@ mod tests {
 
         let ctrl = 0xffe3_u32;
         let shift = 0xffe1_u32;
-        let a = crate::keysym::char_to_keysym('A');
+        let a = crate::keysym::char_to_keysym('a');
         let recorded = events.lock().unwrap().iter().collect::<Vec<_>>().len();
         let got: Vec<Event> = std::mem::take(&mut *events.lock().unwrap());
         assert_eq!(recorded, 5);

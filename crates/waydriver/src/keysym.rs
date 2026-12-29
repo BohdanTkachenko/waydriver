@@ -22,8 +22,10 @@ pub struct Chord {
 /// name (`Ctrl`/`Control`, `Shift`, `Alt`, `Super`/`Meta`). The final token
 /// can be any modifier name OR anything [`key_name_to_keysym`] accepts.
 ///
-/// Matching is case-insensitive. Empty input or any unrecognized token
-/// returns `None`.
+/// Matching is case-insensitive, and so is a letter held with modifiers:
+/// `"Ctrl+A"` is the A key with Ctrl, not Ctrl+Shift+A. An uppercase keysym
+/// would make the compositor add Shift by itself. Empty input or any
+/// unrecognized token returns `None`.
 pub fn parse_chord(input: &str) -> Option<Chord> {
     let trimmed = input.trim();
     // Special-case: a single-character input is always a literal key, even
@@ -46,6 +48,12 @@ pub fn parse_chord(input: &str) -> Option<Chord> {
         .collect();
     let (target_token, modifier_tokens) = tokens.split_last()?;
 
+    let lowercase = target_token.to_lowercase();
+    let target_token = if !modifier_tokens.is_empty() && lowercase.chars().count() == 1 {
+        lowercase.as_str()
+    } else {
+        target_token
+    };
     let key = modifier_name_to_keysym(target_token).or_else(|| key_name_to_keysym(target_token))?;
 
     let modifiers = modifier_tokens
@@ -301,7 +309,12 @@ mod tests {
     fn parse_chord_basic_ctrl_a() {
         let c = parse_chord("Ctrl+A").unwrap();
         assert_eq!(c.modifiers, vec![0xffe3]);
-        assert_eq!(c.key, char_to_keysym('A'));
+        assert_eq!(c.key, char_to_keysym('a'));
+    }
+
+    #[test]
+    fn parse_chord_keeps_a_lone_uppercase_letter() {
+        assert_eq!(parse_chord("A").unwrap().key, char_to_keysym('A'));
     }
 
     #[test]
@@ -309,21 +322,21 @@ mod tests {
         // Order matters — key_down is issued left-to-right, key_up right-to-left.
         let c = parse_chord("Ctrl+Shift+Alt+A").unwrap();
         assert_eq!(c.modifiers, vec![0xffe3, 0xffe1, 0xffe9]);
-        assert_eq!(c.key, char_to_keysym('A'));
+        assert_eq!(c.key, char_to_keysym('a'));
     }
 
     #[test]
     fn parse_chord_dash_separator_works() {
         let c = parse_chord("Ctrl-Shift-A").unwrap();
         assert_eq!(c.modifiers, vec![0xffe3, 0xffe1]);
-        assert_eq!(c.key, char_to_keysym('A'));
+        assert_eq!(c.key, char_to_keysym('a'));
     }
 
     #[test]
     fn parse_chord_mixed_separators() {
         let c = parse_chord("Ctrl+Shift-A").unwrap();
         assert_eq!(c.modifiers, vec![0xffe3, 0xffe1]);
-        assert_eq!(c.key, char_to_keysym('A'));
+        assert_eq!(c.key, char_to_keysym('a'));
     }
 
     #[test]
@@ -436,7 +449,7 @@ mod tests {
     fn parse_chord_whitespace_is_trimmed() {
         let c = parse_chord("  Ctrl +  A  ").unwrap();
         assert_eq!(c.modifiers, vec![0xffe3]);
-        assert_eq!(c.key, char_to_keysym('A'));
+        assert_eq!(c.key, char_to_keysym('a'));
     }
 
     #[test]
