@@ -16,6 +16,7 @@ use crate::capture::VideoRecorder;
 use crate::error::{Error, Result};
 use crate::gaction;
 use crate::locator::Locator;
+use crate::process::die_with_parent;
 use crate::role::Role;
 
 /// Fallback default timeout for auto-wait and explicit `wait_for_*` methods
@@ -155,6 +156,38 @@ pub struct SessionConfig {
     /// capture for that interface stays empty. Setup is best-effort — a failure
     /// never aborts an otherwise-ready session. See [`crate::sink`].
     pub capture_external_effects: bool,
+}
+
+/// How to connect to an app that another process launched. See
+/// [`Session::attach`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AttachConfig {
+    /// Session bus the app runs on (its `DBUS_SESSION_BUS_ADDRESS`).
+    pub dbus_address: String,
+    /// Accessible name used to look the app up in the AT-SPI registry. `None`
+    /// takes the first app that registers, which is only safe on a bus that
+    /// belongs to this session alone.
+    pub app_name: Option<String>,
+    /// The app's PID, needed only for GActions
+    /// ([`Session::activate_action`] / [`Session::list_actions`]).
+    pub app_pid: Option<u32>,
+    /// Whether the app runs against the isolated GSettings keyfile in the
+    /// compositor's runtime dir. [`Session::set_setting`] requires it.
+    pub gsettings_isolated: bool,
+}
+
+impl AttachConfig {
+    /// Attach to the first app on the session bus at `dbus_address`, with
+    /// isolated GSettings.
+    pub fn new(dbus_address: impl Into<String>) -> Self {
+        Self {
+            dbus_address: dbus_address.into(),
+            app_name: None,
+            app_pid: None,
+            gsettings_isolated: true,
+        }
+    }
 }
 
 /// Which colour-distance metric the visual locator uses when
@@ -452,6 +485,19 @@ struct SecondaryLaunchSpec {
     cwd: Option<String>,
 }
 
+/// The app-side half of a session: a process we launched ([`Session::start`])
+/// or one another process owns ([`Session::attach`]).
+struct AppHandle {
+    /// `None` when another process owns the app; `kill` and `Drop` then leave
+    /// it running.
+    child: Option<Child>,
+    pid: Option<u32>,
+    secondary_spec: Option<SecondaryLaunchSpec>,
+    external_sinks: Option<crate::sink::ExternalSinks>,
+    stdout: Arc<AppStdout>,
+    stdout_reader: Option<JoinHandle<()>>,
+}
+
 /// Result of [`Session::launch_secondary`]: the secondary process's exit code
 /// (`None` if it was killed by a signal) plus whatever it printed before
 /// exiting. The *primary* instance's reaction to the forwarded command line is
@@ -490,8 +536,9 @@ pub struct Session {
     external_sinks: Option<crate::sink::ExternalSinks>,
     /// Captured spec for relaunching the app as a secondary instance in the
     /// same environment, used by [`Session::launch_secondary`] to exercise
-    /// single-instance `GApplication` command-line forwarding.
-    secondary_spec: SecondaryLaunchSpec,
+    /// single-instance `GApplication` command-line forwarding. `None` when
+    /// another process launched the app.
+    secondary_spec: Option<SecondaryLaunchSpec>,
     /// Session-bus address (`DBUS_SESSION_BUS_ADDRESS`) the app was spawned
     /// against. The app exports its `app.*` / `win.*` GActions over
     /// `org.gtk.Actions` on *this* bus — a different bus than
@@ -551,8 +598,9 @@ pub struct Session {
     // Field declaration order matches the required shutdown sequence (app before
     // input/capture before compositor). The Drop impl sends SIGKILL to the app;
     // implicit field drops then release input/capture Arc refs before the
-    // compositor's own Drop kills its child processes.
-    app: Child,
+    // compositor's own Drop kills its child processes. `None` when another
+    // process owns the app ([`Session::attach`]).
+    app: Option<Child>,
     /// A persistent ScreenCast stream kept alive so mutter composites
     /// continuously in headless mode. Without this, the compositor never
     /// sends Wayland frame callbacks and GTK4 apps cannot repaint after
@@ -728,8 +776,103 @@ impl Session {
             })
         });
 
+        // Capture the app PID before `app` moves into the struct — it keys
+        // `org.gtk.Actions` discovery to the right session-bus name.
+        let pid = app.id();
+        let app = AppHandle {
+            child: Some(app),
+            pid,
+            secondary_spec: Some(secondary_spec),
+            external_sinks,
+            stdout,
+            stdout_reader,
+        };
+        let app_name = Some(cfg.app_name.clone());
+        Self::connect(
+            compositor,
+            input,
+            capture,
+            cfg,
+            app,
+            dbus_address,
+            app_name,
+            cancellation,
+        )
+        .await
+    }
+
+    /// Drive an app that **another process** launched and still owns, inside a
+    /// compositor that process also owns.
+    ///
+    /// The backends must likewise be attached rather than started (for mutter,
+    /// built from `MutterCompositor::attach`). The session gets its own
+    /// accessibility connection and capture stream, so attaching doesn't
+    /// disturb the owner, and the app keeps its state when this process goes
+    /// away.
+    ///
+    /// Because the app isn't ours, stdout capture, video recording,
+    /// external-effect capture and [`launch_secondary`](Self::launch_secondary)
+    /// are the owner's to provide, and [`kill`](Self::kill) only disconnects.
+    pub async fn attach(
+        compositor: Box<dyn CompositorRuntime>,
+        input: Box<dyn InputBackend>,
+        capture: Box<dyn CaptureBackend>,
+        cfg: AttachConfig,
+    ) -> Result<Self> {
+        let app = AppHandle {
+            child: None,
+            pid: cfg.app_pid,
+            secondary_spec: None,
+            external_sinks: None,
+            stdout: Arc::new(AppStdout::default()),
+            stdout_reader: None,
+        };
+        let session_cfg = SessionConfig {
+            command: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            app_name: cfg.app_name.clone().unwrap_or_default(),
+            video_output: None,
+            video_bitrate: None,
+            video_fps: None,
+            prewarm_visual: false,
+            visual_region_tuning: Default::default(),
+            visual_text_tuning: Default::default(),
+            visual_click_tuning: Default::default(),
+            gsettings_isolated: cfg.gsettings_isolated,
+            xdg_isolated: false,
+            extra_env: Vec::new(),
+            capture_external_effects: false,
+        };
+        Self::connect(
+            compositor,
+            input,
+            capture,
+            session_cfg,
+            app,
+            cfg.dbus_address,
+            cfg.app_name,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    /// Shared tail of [`start`](Self::start) and [`attach`](Self::attach):
+    /// find the app in the accessibility registry and open our streams.
+    #[allow(clippy::too_many_arguments)]
+    async fn connect(
+        compositor: Box<dyn CompositorRuntime>,
+        input: Box<dyn InputBackend>,
+        capture: Box<dyn CaptureBackend>,
+        cfg: SessionConfig,
+        app: AppHandle,
+        dbus_address: String,
+        app_name: Option<String>,
+        cancellation: CancellationToken,
+    ) -> Result<Self> {
+        let id = compositor.id().to_string();
         let a11y_connection = atspi_client::connect_a11y(&dbus_address).await?;
-        let (app_bus_name, app_path) = wait_for_app(&a11y_connection, &cfg.app_name).await?;
+        let (app_bus_name, app_path) = wait_for_app(&a11y_connection, app_name.as_deref()).await?;
         tracing::info!(id, app_name = %cfg.app_name, %app_bus_name, "session ready");
 
         // Start a keepalive ScreenCast stream. In headless mutter the
@@ -817,20 +960,16 @@ impl Session {
             });
         }
 
-        // Capture the app PID before `app` moves into the struct — it keys
-        // `org.gtk.Actions` discovery to the right session-bus name.
-        let app_pid = app.id();
-
         let session = Session {
             id,
             app_name: cfg.app_name,
             app_bus_name,
             app_path,
             a11y_connection: Some(a11y_connection),
-            external_sinks,
-            secondary_spec,
+            external_sinks: app.external_sinks,
+            secondary_spec: app.secondary_spec,
             dbus_address,
-            app_pid,
+            app_pid: app.pid,
             gtk_actions: tokio::sync::OnceCell::new(),
             default_timeout_ns: AtomicU64::new(resolve_default_timeout().as_nanos() as u64),
             cache_resolution: std::sync::atomic::AtomicBool::new(false),
@@ -838,15 +977,15 @@ impl Session {
             pointer_focus_bound: std::sync::atomic::AtomicBool::new(false),
             gsettings_isolated: cfg.gsettings_isolated,
             cancellation,
-            app,
+            app: app.child,
             keepalive_stream: Some(keepalive_stream),
             recorder_stream,
             video_recorder,
             input,
             capture,
             compositor,
-            stdout,
-            stdout_reader,
+            stdout: app.stdout,
+            stdout_reader: app.stdout_reader,
             #[cfg(feature = "visual")]
             visual_engine,
             #[cfg(feature = "visual")]
@@ -872,6 +1011,9 @@ impl Session {
     ///    strong count has to reach zero before the compositor tears the
     ///    underlying resource down.
     /// 3. Stop the compositor.
+    ///
+    /// On a session from [`Session::attach`] the app and the compositor belong
+    /// to another process, so this only closes our streams and connections.
     pub async fn kill(mut self) -> Result<()> {
         let id = self.id.clone();
         tracing::info!(id = %id, "killing session");
@@ -902,8 +1044,10 @@ impl Session {
                 let _ = handle.await;
             }
 
-            let _ = self.app.kill().await;
-            let _ = self.app.wait().await;
+            if let Some(mut app) = self.app.take() {
+                let _ = app.kill().await;
+                let _ = app.wait().await;
+            }
 
             // Finalize the recording before tearing down its ScreenCast
             // stream so the muxer still has a live PipeWire node to
@@ -1251,7 +1395,9 @@ impl Session {
         if self.cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let spec = &self.secondary_spec;
+        let spec = self.secondary_spec.as_ref().ok_or_else(|| {
+            Error::process("launch_secondary: this session is attached to an app it didn't launch")
+        })?;
         let mut cmd = Command::new(&spec.command);
         cmd.args(&args)
             .stdin(Stdio::null())
@@ -1264,7 +1410,7 @@ impl Session {
         if let Some(dir) = &spec.cwd {
             cmd.current_dir(dir);
         }
-        set_pdeathsig(&mut cmd);
+        die_with_parent(&mut cmd);
 
         let output = tokio::time::timeout(timeout, cmd.output())
             .await
@@ -2279,11 +2425,11 @@ impl Session {
             // capture is unavailable (the readback methods return the
             // capture-disabled error).
             external_sinks: None,
-            secondary_spec: SecondaryLaunchSpec {
+            secondary_spec: Some(SecondaryLaunchSpec {
                 command: "sleep".to_string(),
                 env: Vec::new(),
                 cwd: None,
-            },
+            }),
             // Mock sessions have no real session-bus app to drive; GAction
             // discovery would find no matching name and error.
             dbus_address: String::new(),
@@ -2298,7 +2444,7 @@ impl Session {
             // error); tests that need it construct a real session.
             gsettings_isolated: false,
             cancellation: CancellationToken::new(),
-            app,
+            app: Some(app),
             keepalive_stream: None,
             recorder_stream: None,
             video_recorder: None,
@@ -2348,7 +2494,9 @@ impl Drop for Session {
         if let Some(handle) = self.stdout_reader.take() {
             handle.abort();
         }
-        let _ = self.app.start_kill();
+        if let Some(app) = &mut self.app {
+            let _ = app.start_kill();
+        }
     }
 }
 
@@ -2407,35 +2555,9 @@ fn app_env_pairs(
     runtime_dir: &Path,
     dbus_address: &str,
 ) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = vec![
-        ("WAYLAND_DISPLAY".into(), wayland_display.to_string()),
-        ("DBUS_SESSION_BUS_ADDRESS".into(), dbus_address.to_string()),
-        (
-            "XDG_RUNTIME_DIR".into(),
-            runtime_dir.to_string_lossy().into_owned(),
-        ),
-        ("NO_AT_BRIDGE".into(), "0".into()),
-        ("GTK_A11Y".into(), "atspi".into()),
-    ];
-
-    // When isolation is on, point the app at the session's private keyfile
-    // GSettings store (see `crate::gsettings`) so it starts from default
-    // state, never touches the host's dconf, and picks up any settings the
-    // compositor seeded into the same keyfile (the compositor is the sole
-    // writer; we only read here). The keyfile backend bypasses the dconf
-    // daemon entirely, unlike GSETTINGS_BACKEND=memory which the host daemon
-    // ignores. When off, the app inherits the host's normal GSettings.
+    let mut env = display_env(wayland_display, runtime_dir, dbus_address);
     if cfg.gsettings_isolated {
-        let config_dir = crate::gsettings::config_dir(runtime_dir);
-        let _ = std::fs::create_dir_all(&config_dir);
-        env.push((
-            "XDG_CONFIG_HOME".into(),
-            config_dir.to_string_lossy().into_owned(),
-        ));
-        env.push((
-            "GSETTINGS_BACKEND".into(),
-            crate::gsettings::KEYFILE_BACKEND.to_string(),
-        ));
+        env.extend(isolated_settings_env(runtime_dir));
     }
     if cfg.xdg_isolated {
         // Private state/data/cache base dirs. Config-only isolation lets
@@ -2455,6 +2577,48 @@ fn app_env_pairs(
     env
 }
 
+/// The variables that put an app on a session's Wayland display and session
+/// bus, with accessibility on. For callers that launch the app themselves and
+/// [`Session::attach`] to it.
+pub fn display_env(
+    wayland_display: &str,
+    runtime_dir: &Path,
+    dbus_address: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("WAYLAND_DISPLAY".into(), wayland_display.to_string()),
+        ("DBUS_SESSION_BUS_ADDRESS".into(), dbus_address.to_string()),
+        (
+            "XDG_RUNTIME_DIR".into(),
+            runtime_dir.to_string_lossy().into_owned(),
+        ),
+        ("NO_AT_BRIDGE".into(), "0".into()),
+        ("GTK_A11Y".into(), "atspi".into()),
+    ]
+}
+
+/// The variables that point an app at the session's private keyfile GSettings
+/// store (see [`crate::gsettings`]), so it starts from default state, never
+/// touches the host's dconf, and picks up any settings the compositor seeded
+/// into the same keyfile. The keyfile backend bypasses the dconf daemon
+/// entirely, unlike `GSETTINGS_BACKEND=memory`, which the host daemon ignores.
+///
+/// Creates the config directory if it doesn't exist yet.
+pub fn isolated_settings_env(runtime_dir: &Path) -> Vec<(String, String)> {
+    let config_dir = crate::gsettings::config_dir(runtime_dir);
+    let _ = std::fs::create_dir_all(&config_dir);
+    vec![
+        (
+            "XDG_CONFIG_HOME".into(),
+            config_dir.to_string_lossy().into_owned(),
+        ),
+        (
+            "GSETTINGS_BACKEND".into(),
+            crate::gsettings::KEYFILE_BACKEND.to_string(),
+        ),
+    ]
+}
+
 fn spawn_app(cfg: &SessionConfig, env: &[(String, String)]) -> Result<Child> {
     let mut cmd = Command::new(&cfg.command);
     cmd.args(&cfg.args)
@@ -2472,35 +2636,9 @@ fn spawn_app(cfg: &SessionConfig, env: &[(String, String)]) -> Result<Child> {
     if let Some(dir) = &cfg.cwd {
         cmd.current_dir(dir);
     }
-    set_pdeathsig(&mut cmd);
+    die_with_parent(&mut cmd);
     cmd.spawn()
         .map_err(|e| Error::process_with(format!("app '{}'", cfg.command), e))
-}
-
-/// Linux parent-death protection: SIGKILL the app the moment the spawning
-/// thread dies, so a hard-killed controlling process (`SIGKILL`, panic=abort,
-/// OOM, CI timeout) — which bypasses `Session::Drop`/`kill_on_drop` — can't
-/// orphan the app. Mirrors the compositor's protection of its daemon quartet.
-/// The `getppid` check covers the fork/exec parent-death race.
-fn set_pdeathsig(cmd: &mut Command) {
-    // Capture our PID in the parent; the child bails only if its parent is no
-    // longer us (we died and it was reparented). A hard-coded `getppid() == 1`
-    // check is wrong in a container, where the controlling process is often
-    // PID 1 and every legitimately-parented child would be killed at exec.
-    let parent = std::process::id();
-    // SAFETY: the closure runs in the forked child before exec and calls only
-    // async-signal-safe libc functions (prctl, getppid, _exit).
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent as i32 {
-                libc::_exit(0);
-            }
-            Ok(())
-        });
-    }
 }
 
 fn normalize_app_name(name: &str) -> String {
@@ -2516,7 +2654,9 @@ fn app_name_matches(found: &str, target: &str) -> bool {
     norm_found.contains(&norm_target) || norm_target.contains(&norm_found)
 }
 
-async fn wait_for_app(conn: &zbus::Connection, app_name: &str) -> Result<(String, String)> {
+/// Find the target app in the AT-SPI registry: the one matching `app_name`, or
+/// the first to register when `None`.
+async fn wait_for_app(conn: &zbus::Connection, app_name: Option<&str>) -> Result<(String, String)> {
     let total_polls =
         (APP_DISCOVERY_TIMEOUT.as_millis() / APP_DISCOVERY_POLL_INTERVAL.as_millis()) as usize;
     // Log the registry snapshot ~5 times over the wait so a stuck
@@ -2535,14 +2675,8 @@ async fn wait_for_app(conn: &zbus::Connection, app_name: &str) -> Result<(String
 
                     if let Ok(child) = atspi_client::build_accessible(conn, bus_name, path).await {
                         if let Ok(name) = child.name().await {
-                            if app_name_matches(&name, app_name) {
-                                tracing::info!(
-                                    "found app '{}' as '{}' at {}:{}",
-                                    app_name,
-                                    name,
-                                    bus_name,
-                                    path
-                                );
+                            if app_name.map_or(true, |target| app_name_matches(&name, target)) {
+                                tracing::info!("found app as '{}' at {}:{}", name, bus_name, path);
                                 return Ok((bus_name.to_string(), path.to_string()));
                             }
                             found_names.push(name);
@@ -2552,7 +2686,7 @@ async fn wait_for_app(conn: &zbus::Connection, app_name: &str) -> Result<(String
 
                 if i % log_every == 0 {
                     tracing::debug!(
-                        "AT-SPI registry has {} apps: {:?} (looking for '{}')",
+                        "AT-SPI registry has {} apps: {:?} (looking for {:?})",
                         found_names.len(),
                         found_names,
                         app_name
@@ -2564,8 +2698,8 @@ async fn wait_for_app(conn: &zbus::Connection, app_name: &str) -> Result<(String
         tokio::time::sleep(APP_DISCOVERY_POLL_INTERVAL).await;
     }
     Err(Error::Timeout(format!(
-        "app '{}' did not appear in AT-SPI registry within {}s",
-        app_name,
+        "{} did not appear in AT-SPI registry within {}s",
+        app_name.map_or("the app".to_string(), |name| format!("app '{name}'")),
         APP_DISCOVERY_TIMEOUT.as_secs()
     )))
 }
@@ -3110,7 +3244,7 @@ mod tests {
 
         let ctrl = 0xffe3_u32;
         let shift = 0xffe1_u32;
-        let a = crate::keysym::char_to_keysym('A');
+        let a = crate::keysym::char_to_keysym('a');
         let recorded = events.lock().unwrap().iter().collect::<Vec<_>>().len();
         let got: Vec<Event> = std::mem::take(&mut *events.lock().unwrap());
         assert_eq!(recorded, 5);

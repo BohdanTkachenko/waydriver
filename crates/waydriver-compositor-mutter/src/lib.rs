@@ -25,6 +25,7 @@ use tokio::process::{Child, Command};
 use zbus::zvariant::OwnedValue;
 
 use waydriver::gsettings::{self, GSettingEntry, GSettingsConfig};
+use waydriver::process::die_with_parent;
 use waydriver::{CompositorRuntime, Result};
 
 use crate::error::MutterError;
@@ -32,6 +33,9 @@ use crate::error::MutterError;
 /// Default virtual-monitor geometry passed to mutter when the caller doesn't
 /// override it. Matches mutter's own implicit default.
 const DEFAULT_RESOLUTION: &str = "1024x768";
+
+/// Socket name of mutter's private bus, inside the session runtime dir.
+const BUS_SOCKET: &str = "bus";
 
 /// Default logical-monitor scale: 1:1, i.e. `resolution` pixels are also the
 /// logical (application) size. Any other value drives the HiDPI path in
@@ -179,7 +183,7 @@ pub struct MutterCompositor {
     /// The private session bus, run as a *managed* `dbus-daemon` child (rather
     /// than `dbus-launch`, which daemonizes it out of our process tree). Kept
     /// alive for the compositor's lifetime; killed on `stop()`/`Drop` and —
-    /// via [`set_pdeathsig`] — reaped by the kernel if the controlling process
+    /// via [`die_with_parent`] — reaped by the kernel if the controlling process
     /// is hard-killed, taking the D-Bus-activated `at-spi-bus-launcher` down
     /// with it instead of orphaning a stale a11y bus.
     dbus_daemon: Option<Child>,
@@ -188,6 +192,10 @@ pub struct MutterCompositor {
     wireplumber: Option<Child>,
     state: Option<Arc<MutterState>>,
     gsettings: GSettingsConfig,
+    /// `false` when another process started this mutter and we only connected
+    /// to it ([`attach`](MutterCompositor::attach)). `stop()`/`Drop` then
+    /// close our connection and leave the runtime dir alone.
+    owned: bool,
 }
 
 /// The host runtime root under which every session's `wd-session-<id>`
@@ -234,7 +242,13 @@ impl MutterCompositor {
     /// Construct but do not start. Generates the session id and computes
     /// where the Wayland socket and runtime dir will live. No I/O.
     pub fn new() -> Self {
-        let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+        Self::with_id(uuid::Uuid::new_v4().to_string()[..8].to_string())
+    }
+
+    /// Like [`new`](Self::new), with a caller-chosen session id. The id must be
+    /// unique among running sessions and short: it's part of socket paths,
+    /// which the kernel limits to about 107 bytes.
+    pub fn with_id(id: String) -> Self {
         let wayland_display = format!("wayland-wd-{}", id);
 
         let runtime_dir = HOST_RUNTIME_ROOT.join(format!("wd-session-{}", id));
@@ -250,7 +264,25 @@ impl MutterCompositor {
             wireplumber: None,
             state: None,
             gsettings: GSettingsConfig::default(),
+            owned: true,
         }
+    }
+
+    /// Connect to a mutter that another process started (via
+    /// [`start`](CompositorRuntime::start)) and still owns, given that
+    /// compositor's [`id`](CompositorRuntime::id) and
+    /// [`runtime_dir`](CompositorRuntime::runtime_dir).
+    ///
+    /// Creates this connection's own RemoteDesktop session, so input and
+    /// capture backends built from [`state`](Self::state) work as usual.
+    /// Stopping or dropping the result only disconnects; mutter keeps running.
+    pub async fn attach(id: &str, runtime_dir: &Path) -> Result<Self> {
+        let mut compositor = Self::with_id(id.to_string());
+        compositor.owned = false;
+        compositor.runtime_dir = runtime_dir.to_path_buf();
+        compositor.mutter_dbus_address = bus_address(runtime_dir);
+        compositor.connect(DEFAULT_SCALE).await?;
+        Ok(compositor)
     }
 
     /// Set the per-session GSettings isolation config (see
@@ -378,8 +410,8 @@ impl MutterCompositor {
         // stdout is fragile across distros/containers (an early stderr-only
         // failure reads back as an empty address), and a chosen path lets us use
         // the same socket-appears readiness poll as wayland/pipewire.
-        let bus_socket = self.runtime_dir.join("bus");
-        let address = format!("unix:path={}", bus_socket.display());
+        let bus_socket = self.runtime_dir.join(BUS_SOCKET);
+        let address = bus_address(&self.runtime_dir);
         let mut dbus_cmd = Command::new("dbus-daemon");
         dbus_cmd
             .args(["--session", "--nofork", "--nopidfile"])
@@ -387,7 +419,7 @@ impl MutterCompositor {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        set_pdeathsig(&mut dbus_cmd);
+        die_with_parent(&mut dbus_cmd);
         let dbus_daemon = dbus_cmd.spawn().map_err(|source| MutterError::Spawn {
             process: "dbus-daemon",
             source,
@@ -418,7 +450,7 @@ impl MutterCompositor {
             .env("XDG_RUNTIME_DIR", &runtime_str)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        set_pdeathsig(&mut pipewire_cmd);
+        die_with_parent(&mut pipewire_cmd);
         let pipewire = pipewire_cmd.spawn().map_err(|source| MutterError::Spawn {
             process: "pipewire",
             source,
@@ -440,7 +472,7 @@ impl MutterCompositor {
             .env("XDG_RUNTIME_DIR", &runtime_str)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        set_pdeathsig(&mut wireplumber_cmd);
+        die_with_parent(&mut wireplumber_cmd);
         let wireplumber = wireplumber_cmd
             .spawn()
             .map_err(|source| MutterError::Spawn {
@@ -480,7 +512,7 @@ impl MutterCompositor {
             .envs(config_env.iter().map(|(k, v)| (*k, v.as_str())))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        set_pdeathsig(&mut mutter_cmd);
+        die_with_parent(&mut mutter_cmd);
         let mutter = mutter_cmd.spawn().map_err(|source| MutterError::Spawn {
             process: "mutter",
             source,
@@ -492,6 +524,13 @@ impl MutterCompositor {
         wait_for_wayland_socket(&runtime_str, &self.wayland_display).await?;
         tracing::debug!(id = self.id, "wayland socket ready");
 
+        self.connect(scale).await
+    }
+
+    /// Steps 7-10 of [`start_inner`](Self::start_inner), shared with
+    /// [`attach`](Self::attach): connect to the private bus, create the
+    /// RemoteDesktop session, apply `scale`, and publish the state.
+    async fn connect(&mut self, scale: f64) -> std::result::Result<(), MutterError> {
         // Step 5: Connect to mutter's private D-Bus and start RemoteDesktop session.
         let mutter_addr: zbus::address::Address = self
             .mutter_dbus_address
@@ -674,7 +713,9 @@ impl CompositorRuntime for MutterCompositor {
             let _ = dbus.wait().await;
         }
 
-        let _ = tokio::fs::remove_dir_all(&self.runtime_dir).await;
+        if self.owned {
+            let _ = tokio::fs::remove_dir_all(&self.runtime_dir).await;
+        }
 
         tracing::debug!(id = self.id, "mutter compositor stopped");
         Ok(())
@@ -711,44 +752,17 @@ impl Drop for MutterCompositor {
         if let Some(ref mut child) = self.dbus_daemon {
             let _ = child.start_kill();
         }
-        let _ = std::fs::remove_dir_all(&self.runtime_dir);
+        if self.owned {
+            let _ = std::fs::remove_dir_all(&self.runtime_dir);
+        }
     }
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Linux parent-death protection for a spawned session daemon: ask the kernel
-/// to `SIGKILL` the child the instant the spawning thread dies.
-///
-/// Drop/`stop()`-based teardown can't run when the *controlling* process is
-/// itself hard-killed (`SIGKILL`, `panic = "abort"`, OOM, a CI/test-runner
-/// timeout). Without this, such a death orphans the whole session quartet —
-/// `dbus-daemon`, `pipewire`, `wireplumber`, `mutter` — and, worst of all, the
-/// D-Bus-activated `at-spi-bus-launcher`, whose stale a11y-bus socket then
-/// GUID-mismatches every later run. `PR_SET_PDEATHSIG` closes that hole at the
-/// kernel level. The `getppid` check covers the race where the parent dies
-/// between fork and exec (the child would otherwise miss the death signal).
-fn set_pdeathsig(cmd: &mut Command) {
-    // Capture our PID now (in the parent). The child compares it against its
-    // own parent after fork: a mismatch means we already died and it was
-    // reparented (to init, or a subreaper), so it should bail. We must NOT
-    // hard-code "getppid() == 1 → orphaned": in a container the controlling
-    // process often *is* PID 1, so every legitimately-parented child sees
-    // getppid() == 1 and would be killed at exec.
-    let parent = std::process::id();
-    // SAFETY: the closure runs in the forked child before exec and calls only
-    // async-signal-safe libc functions (prctl, getppid, _exit).
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent as i32 {
-                libc::_exit(0);
-            }
-            Ok(())
-        });
-    }
+/// Address of the private bus living in `runtime_dir`.
+fn bus_address(runtime_dir: &Path) -> String {
+    format!("unix:path={}", runtime_dir.join(BUS_SOCKET).display())
 }
 
 fn parse_resolution(s: &str) -> std::result::Result<(u32, u32), MutterError> {
@@ -941,14 +955,14 @@ async fn wait_for_dbus_socket(socket: &Path) -> std::result::Result<(), MutterEr
 mod tests {
     use super::*;
 
-    /// Proves [`set_pdeathsig`]'s mechanism: a child spawned with
+    /// Proves [`die_with_parent`]'s mechanism: a child spawned with
     /// `PR_SET_PDEATHSIG = SIGKILL` is reaped by the kernel when its parent is
     /// hard-killed (bypassing all Drop/teardown) — the exact protection that
     /// stops a SIGKILL'd run from orphaning the session daemons + the
     /// `at-spi-bus-launcher`.
     ///
     /// Re-execs the test binary as a *helper*: the helper spawns `sleep 300`
-    /// with the same `pre_exec` as `set_pdeathsig`, writes its PID to a shared
+    /// with the same `pre_exec` as `die_with_parent`, writes its PID to a shared
     /// pidfile, then blocks. The supervisor reads the PID, `SIGKILL`s the helper
     /// (so no Drop runs), and asserts the kernel reaps the `sleep`.
     #[test]

@@ -99,6 +99,8 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Run Docker-based e2e test
         run: cargo test -p waydriver-mcp --test e2e -- --ignored fixture_via_docker --test-threads=1
+      - name: Run the command line's e2e tests in the same image
+        run: docker run --rm --init waydriver-mcp-e2e:latest waydriver-cli-e2e --ignored --test-threads=2
 
   examples:
     name: docker examples

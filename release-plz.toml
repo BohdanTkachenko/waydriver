@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 name = "waydriver"
 changelog_include = [
     "waydriver-mcp",
+    "waydriver-cli",
     "waydriver-capture-mutter",
     "waydriver-compositor-mutter",
     "waydriver-input-mutter",
@@ -44,6 +45,11 @@ git_release_enable = true
 
 [[package]]
 name = "waydriver-mcp"
+changelog_update = false
+git_release_enable = false
+
+[[package]]
+name = "waydriver-cli"
 changelog_update = false
 git_release_enable = false
 

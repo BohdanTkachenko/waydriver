@@ -87,6 +87,19 @@ pub struct CapturedOpenUri {
     pub options: Vec<String>,
 }
 
+/// One captured effect, as passed to the observer of
+/// [`ExternalSinks::start_with_observer`].
+#[derive(Debug, Clone)]
+pub enum ExternalEffect {
+    /// The app posted a desktop notification.
+    Notification(CapturedNotification),
+    /// The app asked the portal to open a URI.
+    OpenUri(CapturedOpenUri),
+}
+
+/// Called with each effect as it is captured.
+type Observer<T> = Box<dyn Fn(T) + Send + Sync>;
+
 /// A monotonic, append-only capture log with a wakeup [`Notify`] so a waiter can
 /// block until a matching entry arrives. Mirrors `AppStdout` in
 /// [`crate::session`].
@@ -94,6 +107,8 @@ struct Records<T> {
     items: Mutex<Vec<T>>,
     notify: Notify,
     seq: AtomicU64,
+    /// When set, entries go here instead of into `items`.
+    observer: Option<Observer<T>>,
 }
 
 impl<T> Default for Records<T> {
@@ -102,6 +117,16 @@ impl<T> Default for Records<T> {
             items: Mutex::new(Vec::new()),
             notify: Notify::new(),
             seq: AtomicU64::new(0),
+            observer: None,
+        }
+    }
+}
+
+impl<T> Records<T> {
+    fn observed(observer: Observer<T>) -> Self {
+        Self {
+            observer: Some(observer),
+            ..Self::default()
         }
     }
 }
@@ -110,6 +135,10 @@ impl<T: Clone> Records<T> {
     /// Append an entry built from the next sequence number, then wake waiters.
     fn push(&self, make: impl FnOnce(u64) -> T) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        if let Some(observer) = &self.observer {
+            observer(make(seq));
+            return;
+        }
         self.items.lock().unwrap().push(make(seq));
         self.notify.notify_waiters();
     }
@@ -368,14 +397,42 @@ impl ExternalSinks {
     /// owns the name on a shared host bus — is logged and tolerated: the
     /// connection still works, capture for that interface simply stays empty.
     pub async fn start(dbus_address: &str) -> Result<Self> {
+        Self::serve(dbus_address, Records::default(), Records::default()).await
+    }
+
+    /// Like [`start`](Self::start), but hand each effect to `observer` instead
+    /// of keeping it in memory, for sessions that may run for days. The
+    /// snapshot and `wait_for_*` methods then never see any entries.
+    ///
+    /// `observer` runs on the D-Bus dispatch task, before the app gets its
+    /// reply, so keep it short.
+    pub async fn start_with_observer(
+        dbus_address: &str,
+        observer: impl Fn(ExternalEffect) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let observer = Arc::new(observer);
+        let for_uris = observer.clone();
+        Self::serve(
+            dbus_address,
+            Records::observed(Box::new(move |n| observer(ExternalEffect::Notification(n)))),
+            Records::observed(Box::new(move |u| for_uris(ExternalEffect::OpenUri(u)))),
+        )
+        .await
+    }
+
+    async fn serve(
+        dbus_address: &str,
+        notifications: Records<CapturedNotification>,
+        open_uris: Records<CapturedOpenUri>,
+    ) -> Result<Self> {
         let address: zbus::address::Address =
             dbus_address.try_into().map_err(|e: zbus::Error| {
                 Error::process_with("external sinks: invalid dbus address", e)
             })?;
         let conn = zbus::connection::Builder::address(address)?.build().await?;
 
-        let notifications: Arc<Records<CapturedNotification>> = Arc::new(Records::default());
-        let open_uris: Arc<Records<CapturedOpenUri>> = Arc::new(Records::default());
+        let notifications = Arc::new(notifications);
+        let open_uris = Arc::new(open_uris);
 
         // Register objects before claiming names so no early method call is
         // lost (zbus warns otherwise). Accessing object_server() also starts

@@ -254,16 +254,12 @@ fn build_recording_pipeline_str(
     bitrate: u32,
     fps: u32,
 ) -> String {
-    // GStreamer's gst_parse_launch tolerates paths with forward slashes but
-    // would choke on unescaped spaces or quotes. Session IDs are hex-only so
-    // in practice the path is safe; we still guard by debug-asserting no
-    // spaces, matching how the screenshot pipeline treats `node_id` as
-    // already-validated input from the backend.
-    debug_assert!(
-        !output_path.to_string_lossy().contains(char::is_whitespace),
-        "recording output path must not contain whitespace: {}",
-        output_path.display()
-    );
+    // gst_parse_launch splits on whitespace, so quote the path: it may sit
+    // under a home directory with a space in its name.
+    let path = output_path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     let keyframe_max_dist = fps * 2;
     format!(
         "pipewiresrc path={node_id} always-copy=true do-timestamp=true \
@@ -275,8 +271,7 @@ fn build_recording_pipeline_str(
            min-quantizer=4 max-quantizer=30 \
            keyframe-max-dist={keyframe_max_dist} \
          ! webmmux \
-         ! filesink location={path}",
-        path = output_path.display()
+         ! filesink location=\"{path}\""
     )
 }
 
@@ -475,6 +470,19 @@ mod tests {
     }
 
     #[test]
+    fn recording_pipeline_parses_a_path_with_spaces_and_quotes() {
+        gst::init().unwrap();
+        let path = "/tmp/my \"home\"/a\\b.webm";
+        let s = build_recording_pipeline_str(1, Path::new(path), 1, 15);
+        let sink = s.rsplit(" ! ").next().unwrap();
+        // `filesink` ships with GStreamer core, which not every build host has.
+        let Ok(sink) = gst::parse::launch(sink) else {
+            return;
+        };
+        assert_eq!(sink.property::<String>("location"), path);
+    }
+
+    #[test]
     fn test_build_recording_pipeline_str_contains_output_path() {
         let s = build_recording_pipeline_str(
             1,
@@ -483,7 +491,7 @@ mod tests {
             DEFAULT_VIDEO_FPS,
         );
         assert!(
-            s.contains("location=/tmp/abc/abc.webm"),
+            s.contains("location=\"/tmp/abc/abc.webm\""),
             "expected filesink location=..., got: {s}"
         );
     }

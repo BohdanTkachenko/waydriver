@@ -24,6 +24,8 @@ pub mod gsettings;
 pub mod keysym;
 /// XPath-based lazy locators over the AT-SPI tree.
 pub mod locator;
+/// Child-process helpers shared by the backends.
+pub mod process;
 /// Typed AT-SPI roles for the ergonomic locator helpers.
 pub mod role;
 /// Test session lifecycle management.
@@ -46,9 +48,9 @@ pub use gsettings::{GSettingEntry, GSettingsConfig};
 pub use locator::{FillMode, Locator, SelectBy};
 pub use role::Role;
 pub use session::{
-    SecondaryInstance, Session, SessionConfig, VisualRegionTuning, VisualTextTuning,
+    AttachConfig, SecondaryInstance, Session, SessionConfig, VisualRegionTuning, VisualTextTuning,
 };
-pub use sink::{CapturedNotification, CapturedOpenUri, ExternalSinks};
+pub use sink::{CapturedNotification, CapturedOpenUri, ExternalEffect, ExternalSinks};
 #[cfg(feature = "visual")]
 pub use visual::{
     BaselineComparison, ImageLocator, MatchMode, RegionLocator, Shape, TextHit, VisualLocator,

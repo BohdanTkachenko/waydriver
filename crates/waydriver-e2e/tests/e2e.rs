@@ -2610,10 +2610,7 @@ async fn fixture_keyboard_chord_dispatches_modifiers() -> anyhow::Result<()> {
 
     // Modifier chord: Shift+j should produce an uppercase 'J'. Proves
     // modifiers hold through the target key press and release cleanly
-    // on the unwind path. (Ctrl+A + BackSpace would be the more natural
-    // "clear" primitive but Ctrl-letter chords end up getting mapped to
-    // the control-character keysym — 0x01 for Ctrl+A — before reaching
-    // the client, so Ctrl-chords can't be verified by text output alone.)
+    // on the unwind path.
     let shift_cursor = session.stdout_cursor();
     session.press_chord("Shift+j").await?;
     session
@@ -2814,14 +2811,7 @@ async fn fixture_locator_fill_on_entry() -> anyhow::Result<()> {
 
     // Fill the Entry. Entry starts empty, so CaretNav's clear step is
     // a no-op; the typing step produces a `text-changed` event for
-    // each character, ending with the full string. SelectAll mode
-    // (Ctrl+A) isn't exercised here — mutter's keyboard simulator
-    // maps Ctrl+letter chords to control-characters (Ctrl+A → 0x01)
-    // rather than dispatching them as a real modifier+key chord, so
-    // `FillMode::SelectAll` doesn't actually select-all under
-    // headless mutter. It's still the right choice for widgets where
-    // caret nav is unreliable — the two modes exist to let callers
-    // pick the one their target app honors.
+    // each character, ending with the full string.
     let cursor = session.stdout_cursor();
     entry()
         .fill_with_opts("hello world", FillMode::CaretNav)
@@ -2844,6 +2834,19 @@ async fn fixture_locator_fill_on_entry() -> anyhow::Result<()> {
         .wait_for_stdout_line(
             cursor,
             |l| l.contains("text-changed text-entry") && l.contains("text=\"replaced\""),
+            Duration::from_secs(5),
+        )
+        .await?;
+
+    // The same through Ctrl+A.
+    let cursor = session.stdout_cursor();
+    entry()
+        .fill_with_opts("selected", FillMode::SelectAll)
+        .await?;
+    session
+        .wait_for_stdout_line(
+            cursor,
+            |l| l.contains("text-changed text-entry") && l.contains("text=\"selected\""),
             Duration::from_secs(5),
         )
         .await?;

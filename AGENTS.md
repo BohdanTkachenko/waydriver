@@ -46,8 +46,9 @@ cargo fmt --all
 ### Build and run (MCP binary)
 
 ```sh
-nix build           # builds ./result/bin/waydriver (unwrapped)
+nix build           # builds ./result/bin/{waydriver,waydriver-mcp} (unwrapped)
 nix run .#mcp       # runs the wrapper with runtime deps injected (see flake.nix apps)
+nix run .#cli       # the same for the `waydriver` command
 ```
 
 The `nix run` wrapper is the only way the server will function at runtime — it injects `GST_PLUGIN_PATH`, `XDG_DATA_DIRS`, and the `at-spi2-core/libexec` path. Running the raw binary from `target/debug` will fail to launch subprocess dependencies.
@@ -155,7 +156,7 @@ Edit source freely — MCP picks up changes on next `start_session`. No MCP rest
 
 ## Architecture
 
-### Workspace layout — five crates
+### Workspace layout
 
 The project is a Cargo workspace under `crates/` with the naming convention `waydriver-<role>-<backend>` for concrete implementations. Trait definitions live in the umbrella library (`waydriver`); each concrete implementation of a trait is a separate sibling crate. Future backends (`waydriver-input-libei`, `waydriver-capture-wlr`, `waydriver-compositor-sway`) slot in as additive siblings.
 
@@ -166,12 +167,13 @@ The project is a Cargo workspace under `crates/` with the naming convention `way
 | **`waydriver-input-mutter`**      | `MutterInput` impl of `InputBackend`. Wraps `Arc<MutterState>`, calls `org.gnome.Mutter.RemoteDesktop.Session.NotifyKeyboardKeysym` / `NotifyPointerMotionRelative`.                                                                                          |
 | **`waydriver-capture-mutter`**    | `MutterCapture` impl of `CaptureBackend`. Wraps `Arc<MutterState>`, creates ScreenCast sessions, returns PipeWire node ids.                                                                                                                                   |
 | **`waydriver-mcp`**               | Binary. MCP JSON-RPC server over stdio. Constructs the three mutter impls, wires them into `Session::start`. Only crate depending on `rmcp`/`schemars`.                                                                                                       |
+| **`waydriver-cli`**               | Binary `waydriver`. Command line, daemon and per-session helper in one. See "Command line" below. |
 
 **Dependency DAG** (must hold strictly — verify via `cargo tree -e normal -p <crate>`):
 - `waydriver` has no deps on any `waydriver-*-mutter` crate or `rmcp`.
 - `waydriver-compositor-mutter` depends on `waydriver` only.
 - `waydriver-input-mutter` and `waydriver-capture-mutter` depend on `waydriver` + `waydriver-compositor-mutter` (for `MutterState`).
-- `waydriver-mcp` depends on all four library crates.
+- `waydriver-mcp` and `waydriver-cli` depend on all four library crates, and not on each other.
 
 ### Session lifecycle
 
@@ -264,6 +266,24 @@ Stopping sends `EOS` on the pipeline and waits on the bus for `EOS`/`Error` (10 
 VP8 tuning lives in `build_recording_pipeline_str`: `target-bitrate` is taken from `SessionConfig::video_bitrate` (default `capture::DEFAULT_VIDEO_BITRATE = 2_000_000`), `min-quantizer=4 max-quantizer=30` caps per-frame degradation, `keyframe-max-dist=30` (~2 s at 15 fps) keeps seeking responsive. Only `gst-plugins-good` is required — no `gst-plugins-bad`/`gst-plugins-ugly`.
 
 The screenshot and recording pipelines both read `PIPEWIRE_REMOTE` and `XDG_RUNTIME_DIR` from the environment at state-transition time, so the shared `GRAB_PNG_LOCK` guards both setup paths. The lock is released once the pipeline is in `PLAYING`; the recording pipeline runs unlocked from then until `stop`.
+
+### Command line
+
+`crates/waydriver-cli` is one binary in three roles:
+
+- **CLI** (`main.rs`, `client.rs`): one request per process. Commands that only need files (`logs`, `wait-output`, `effects`, `session …`) never contact the daemon.
+- **Helper** (`__helper`, `helper.rs`): one per session. It owns every process of the session (mutter, the app's own session bus in `app_bus.rs`, the app) plus the video recorder and the effect sinks, and it is the only writer of `state.json` once it runs. Its children die with it (`waydriver::process::die_with_parent`). Its whole interface is the session directory and SIGTERM, so any version of the daemon or the CLI can work with it. **Keep it that way**: a helper outlives upgrades.
+- **Daemon** (`daemon.rs`): a cache of attached `Session`s and nothing more. It attaches lazily from `state.json` (`MutterCompositor::attach` + `Session::attach`), so losing it loses nothing. Don't put state in it.
+
+Invariants worth knowing:
+
+- Processes are identified by PID, start time and boot id, and signalled through a pidfd (`proc.rs`), since directories outlive PIDs.
+- `Session::kill` on an attached session only disconnects.
+- An action first waits for its element, which a client that hangs up cancels, and then sends input, which nothing cancels (`Context::read` / `Context::act`). A click must never happen after its command has failed.
+- Input that ends the app is a success. The connection errors it causes are not reported.
+- A client and a daemon of different versions refuse to talk to each other. `state.json` has its own `format` number and must stay readable by newer versions.
+
+The e2e tests in `crates/waydriver-cli/tests/e2e.rs` need mutter and the fixture. Each starts its own daemon with its own directories, so unlike `waydriver-e2e` they can run in parallel and need no session bus: `cargo build -p waydriver-fixture-gtk && cargo test -p waydriver-cli -- --ignored`. CI runs them in the e2e Docker image.
 
 ### MCP server scaffolding
 
