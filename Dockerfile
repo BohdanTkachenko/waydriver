@@ -37,6 +37,12 @@ COPY . .
 RUN cargo build --release -p waydriver-mcp -p waydriver-fixture-gtk \
     && cargo build --release -p waydriver-examples --example gnome_calculator
 
+# Stage 2b: The command line and its e2e tests, for the e2e image only.
+FROM builder AS cli-e2e-builder
+
+RUN cargo test --release -p waydriver-cli --test e2e --no-run \
+    && cp "$(find target/release/deps -name 'e2e-*' -type f -executable)" /waydriver-cli-e2e
+
 # Stage 3: Base runtime image — shared pieces for both production and e2e.
 FROM fedora:42 AS runtime-base
 
@@ -68,6 +74,12 @@ FROM runtime-base AS runtime-e2e
 
 RUN dnf install -y gtk4 libadwaita && dnf clean all
 COPY --from=builder /src/target/release/waydriver-fixture-gtk /usr/local/bin/
+# The CLI's e2e tests, run in CI with `docker run waydriver-mcp-e2e
+# waydriver-cli-e2e --ignored`. They look for both programs where cargo built
+# them.
+COPY --from=cli-e2e-builder /waydriver-cli-e2e /usr/local/bin/
+COPY --from=cli-e2e-builder /src/target/release/waydriver \
+    /src/target/release/waydriver-fixture-gtk /src/target/release/
 
 # Stage 4c: examples image — adds gnome-calculator and the example
 # binaries from `crates/waydriver-examples`. The CI `examples` job

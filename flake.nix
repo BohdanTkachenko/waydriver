@@ -141,6 +141,35 @@
             </busconfig>
           '';
 
+          # What both wrappers below add to the environment: the programs a
+          # session starts, the accessibility bus and GStreamer's plugins.
+          runtimeEnv = ''
+            export PATH="${
+              pkgs.lib.makeBinPath [
+                pkgs.dbus
+                atSpi2Core
+                pkgs.mutter
+                pkgs.pipewire
+                pkgs.wireplumber
+                pkgs.gst_all_1.gstreamer
+                pkgs.gst_all_1.gst-plugins-base
+                pkgs.gst_all_1.gst-plugins-good
+              ]
+            }:$PATH"
+            # at-spi-bus-launcher lives in libexec
+            export PATH="${atSpi2Core}/libexec:$PATH"
+            export XDG_DATA_DIRS="${atSpi2Core}/share:${pkgs.gsettings-desktop-schemas}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+            # GStreamer plugin paths (core, base, good, pipewire)
+            export GST_PLUGIN_PATH="${gstPluginPath}"
+          '';
+
+          # The command line with its runtime deps injected. Unlike the MCP
+          # server it needs no bus around it, since it starts one per session.
+          cli = pkgs.writeShellScriptBin "waydriver" ''
+            ${runtimeEnv}
+            exec ${self.packages.${system}.default}/bin/waydriver "$@"
+          '';
+
           # The MCP server with its runtime deps injected. A package, not
           # just an app, so a NixOS / home-manager config can put it in an
           # `mcpServers` entry (`lib.getExe waydriver.packages.<system>.mcp`).
@@ -166,23 +195,7 @@
           #   desktop's values it would replace the desktop's accessibility
           #   bus, then remove it on exit.
           mcp = pkgs.writeShellScriptBin "waydriver-mcp" ''
-            export PATH="${
-              pkgs.lib.makeBinPath [
-                pkgs.dbus
-                atSpi2Core
-                pkgs.mutter
-                pkgs.pipewire
-                pkgs.wireplumber
-                pkgs.gst_all_1.gstreamer
-                pkgs.gst_all_1.gst-plugins-base
-                pkgs.gst_all_1.gst-plugins-good
-              ]
-            }:$PATH"
-            # at-spi-bus-launcher lives in libexec
-            export PATH="${atSpi2Core}/libexec:$PATH"
-            export XDG_DATA_DIRS="${atSpi2Core}/share:${pkgs.gsettings-desktop-schemas}/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-            # GStreamer plugin paths (core, base, good, pipewire)
-            export GST_PLUGIN_PATH="${gstPluginPath}"
+            ${runtimeEnv}
             export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon
             export WAYDRIVER_OCRS_DETECTION_MODEL="''${WAYDRIVER_OCRS_DETECTION_MODEL:-${ocrsModels.detection}}"
             export WAYDRIVER_OCRS_RECOGNITION_MODEL="''${WAYDRIVER_OCRS_RECOGNITION_MODEL:-${ocrsModels.recognition}}"
@@ -224,14 +237,14 @@
               src = ./.;
               cargoLock.lockFile = ./Cargo.lock;
 
-              # Build just the MCP server — the actual shipped product, and the
-              # binary the `mcp` app below wraps. The workspace also contains
+              # Build just the MCP server and the command line — the actual
+              # shipped products, wrapped by `mcp` and `cli`. The workspace also contains
               # the GTK4 fixture/examples crates, but those are test scaffolding
               # (built in the dev shell / Docker e2e stages with the full GTK4
               # dev stack); compiling them here would drag in gdk-pixbuf, pango,
               # libadwaita, &c. that the server itself doesn't link.
-              cargoBuildFlags = [ "-p" "waydriver-mcp" ];
-              cargoTestFlags = [ "-p" "waydriver-mcp" ];
+              cargoBuildFlags = [ "-p" "waydriver-mcp" "-p" "waydriver-cli" ];
+              cargoTestFlags = [ "-p" "waydriver-mcp" "-p" "waydriver-cli" ];
 
               nativeBuildInputs = with pkgs; [ pkg-config ];
               buildInputs = with pkgs; [
@@ -244,7 +257,7 @@
               ];
             };
 
-            inherit mcp;
+            inherit cli mcp;
 
             dev-profile = pkgs.buildEnv {
               name = "waydriver-dev-profile";
@@ -306,6 +319,13 @@
                   '';
                 in
                 "${script}/bin/waydriver-docker-build-e2e";
+            };
+
+            # nix run .#cli — the `waydriver` command with runtime deps
+            # injected (see `cli` above)
+            cli = {
+              type = "app";
+              program = "${cli}/bin/waydriver";
             };
 
             # nix run .#mcp — launches the MCP server with runtime deps
